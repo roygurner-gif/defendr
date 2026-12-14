@@ -4,8 +4,8 @@ DefendR Red Team — MITRE ATT&CK Mapped Attack Prober
 Run against your DefendR SIEM to validate detection and train your blue team.
 
 Usage:
-    python red_team.py --target 192.168.1.100
-    python red_team.py --target 192.168.1.100 --continuous --interval 30
+    defendr redteam --target 192.168.1.100
+    defendr redteam --target 192.168.1.100 --continuous --interval 30
 
 MITRE ATT&CK Coverage:
     T1046 - Network Service Scanning
@@ -23,6 +23,7 @@ import time
 import random
 import argparse
 import json
+import os
 from datetime import datetime
 
 # Default target and services — configure for your environment
@@ -42,11 +43,13 @@ RECON_PORTS = [22, 80, 443, 3306, 5432, 6379, 8080, 8443, 8888, 9090, 9999, 4444
 
 
 class RedTeam:
-    def __init__(self, target, services=None, siem_url=None):
+    def __init__(self, target, services=None, siem_url=None, api_key=None):
         self.target = target
         self.services = services or DEFAULT_SERVICES
         self.siem_url = siem_url or f"http://{target}:8739"
+        self.api_key = api_key
         self.attack_count = 0
+        self._warned_auth = False
 
     def log(self, msg, severity="INFO"):
         ts = datetime.now().strftime("%H:%M:%S")
@@ -209,8 +212,13 @@ class RedTeam:
             "details": details,
             "attack_number": self.attack_count,
         }
+        headers = {"X-API-Key": self.api_key} if self.api_key else {}
         try:
-            requests.post(f"{self.siem_url}/log", json=log_entry, timeout=5)
+            r = requests.post(f"{self.siem_url}/log", json=log_entry, headers=headers, timeout=5)
+            if r.status_code == 401 and not self._warned_auth:
+                self._warned_auth = True
+                self.log("SIEM rejected attack log (401). Pass --key or set DEFENDR_API_KEY; "
+                         "run `defendr key` on the SIEM host to see it.")
         except Exception:
             pass
 
@@ -259,18 +267,26 @@ class RedTeam:
             time.sleep(interval)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="DefendR Red Team — MITRE ATT&CK Attack Prober")
+def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", default=DEFAULT_TARGET, help="Target IP/hostname")
     parser.add_argument("--siem", default=None, help="SIEM URL (default: http://target:8739)")
     parser.add_argument("--continuous", action="store_true", help="Run attacks continuously")
     parser.add_argument("--interval", type=int, default=30, help="Seconds between attacks (continuous mode)")
-    args = parser.parse_args()
+    parser.add_argument("--key", default=None,
+                        help="SIEM API key for attack logs (default: $DEFENDR_API_KEY)")
 
+
+def run(args: argparse.Namespace) -> None:
     siem = args.siem or f"http://{args.target}:8739"
-    rt = RedTeam(args.target, siem_url=siem)
-
+    key = args.key or os.environ.get("DEFENDR_API_KEY")
+    rt = RedTeam(args.target, siem_url=siem, api_key=key)
     if args.continuous:
         rt.run_continuous(args.interval)
     else:
         rt.run_all()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="DefendR Red Team — MITRE ATT&CK Attack Prober")
+    add_arguments(parser)
+    run(parser.parse_args())

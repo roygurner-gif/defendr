@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "defendr"
+dynamic = ["version"]
+description = "AI-powered SIEM + red team toolkit for Apple Silicon. Build your own cyber range on a Mac Mini."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["fastapi>=0.100", "uvicorn>=0.23", "httpx>=0.24", "requests>=2.28"]
+keywords = ["siem", "security", "red-team", "blue-team", "mitre-attack", "cyber-range", "apple-silicon", "homelab", "ollama"]
+classifiers = [
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+    "Topic :: System :: Monitoring",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://github.com/roygurner-gif/defendr"
+
+[project.scripts]
+defendr = "defendr.cli:main"
+
+[tool.setuptools]
+packages = ["defendr"]
+
+[tool.setuptools.dynamic]
+version = { attr = "defendr.__version__" }

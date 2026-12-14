@@ -5,8 +5,8 @@ Real-time log collection, threat detection, and AI analysis.
 Runs on a Mac Mini. Pair with red_team.py for a complete cyber range.
 
 Usage:
-    pip install fastapi uvicorn httpx
-    python defendr_siem.py
+    pip install defendr
+    defendr siem
     # Dashboard at http://localhost:8739
 
 Optional: Run Ollama with any model for AI-powered threat analysis.
@@ -17,7 +17,9 @@ import json
 import subprocess
 import re
 import os
+import secrets
 import logging
+from pathlib import Path
 from datetime import datetime
 from collections import deque
 from dataclasses import dataclass, asdict
@@ -25,7 +27,7 @@ from typing import Optional, List
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
@@ -34,6 +36,43 @@ PORT = int(os.environ.get("DEFENDR_PORT", 8739))
 LLM_URL = os.environ.get("DEFENDR_LLM_URL", "http://localhost:11434/api/generate")
 LLM_MODEL = os.environ.get("DEFENDR_LLM_MODEL", "llama3.2:3b")
 COLLECT_INTERVAL = int(os.environ.get("DEFENDR_COLLECT_INTERVAL", 5))
+API_KEY_HEADER = "X-API-Key"
+
+_api_key: Optional[str] = None
+
+
+def key_file() -> Path:
+    return Path(os.environ.get("DEFENDR_HOME", Path.home() / ".defendr")) / "api_key"
+
+
+def get_api_key() -> str:
+    """Key for POST /log. Order: $DEFENDR_API_KEY, then the key file, else generate
+    one and save it (mode 0600) so it survives restarts."""
+    global _api_key
+    if _api_key:
+        return _api_key
+    env_key = os.environ.get("DEFENDR_API_KEY", "").strip()
+    if env_key:
+        _api_key = env_key
+        return _api_key
+    path = key_file()
+    if path.exists():
+        _api_key = path.read_text().strip()
+    if not _api_key:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _api_key = secrets.token_urlsafe(32)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(_api_key + "\n")
+    return _api_key
+
+
+def _authorized(request: Request) -> bool:
+    supplied = request.headers.get(API_KEY_HEADER, "")
+    auth = request.headers.get("Authorization", "")
+    if not supplied and auth.lower().startswith("bearer "):
+        supplied = auth[7:].strip()
+    return bool(supplied) and secrets.compare_digest(supplied, get_api_key())
 
 logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(message)s")
 logger = logging.getLogger("defendr")
@@ -234,7 +273,11 @@ async def process_log_entry(log_line: str, source: str, category: str):
 
 @app.post("/log")
 async def ingest_external_log(request: Request):
-    """Accept external logs (from red team, other services, syslog)"""
+    """Accept external logs (from red team, other services, syslog).
+    Requires the API key in the X-API-Key header (or Authorization: Bearer)."""
+    if not _authorized(request):
+        logger.warning(f"Rejected unauthenticated /log from {request.client.host if request.client else '?'}")
+        return JSONResponse({"error": "invalid or missing API key"}, status_code=401)
     try:
         body = await request.json()
         msg = body.get("details", body.get("message", json.dumps(body)))
@@ -422,7 +465,8 @@ def dashboard():
 </html>"""
 
 
-if __name__ == "__main__":
+def run(host: str = "0.0.0.0", port: int = PORT):
+    """Start the SIEM server (blocking)."""
     print("""
     ____        __               ______
    / __ \\___  / /__  ____  ____/ / __ \\
@@ -431,9 +475,18 @@ if __name__ == "__main__":
 /_____/\\___/_/\\___/_/ /_/\\__,_/_/ |_|
       SIEM — Security Operations Center
 """)
-    print(f"  Dashboard: http://localhost:{PORT}")
+    print(f"  Dashboard: http://localhost:{port}")
     print(f"  AI Engine: {LLM_MODEL} via {LLM_URL}")
     print(f"  Collecting: System logs, Network, Processes")
-    print(f"  Log ingestion: POST /log")
+    key = get_api_key()
+    source = "$DEFENDR_API_KEY" if os.environ.get("DEFENDR_API_KEY") else str(key_file())
+    print(f"  Log ingestion: POST /log  (header {API_KEY_HEADER})")
+    print(f"  API key:   {key}")
+    print(f"             from {source}")
+    print(f"  Red team:  DEFENDR_API_KEY={key} defendr redteam --target <this-host>")
     print()
-    uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="warning")
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+if __name__ == "__main__":
+    run()

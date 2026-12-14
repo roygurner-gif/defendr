@@ -6,19 +6,35 @@ DefendR is a lightweight security operations center with AI-powered threat analy
 
 ## Quick Start
 
+```bash
+pip install defendr        # or: pipx install defendr
+```
+
 ### Blue Team (SIEM)
 
 ```bash
-pip install fastapi uvicorn httpx
-python defendr_siem.py
+defendr siem
 # Dashboard at http://localhost:8739
+# Options: --host 127.0.0.1 to keep it local, --port 9000
 ```
+
+On first start the SIEM creates an API key at `~/.defendr/api_key` (mode 0600) and prints it. `POST /log` requires it in the `X-API-Key` header (or `Authorization: Bearer <key>`). Run `defendr key` to print it again, or set `DEFENDR_API_KEY` to use your own.
 
 ### Red Team (Attack Suite)
 
 ```bash
-pip install requests
-python red_team.py --target 192.168.1.100
+export DEFENDR_API_KEY=<key from the SIEM host>
+defendr redteam --target 192.168.1.100
+defendr redteam --target 192.168.1.100 --continuous --interval 30
+```
+
+### Sending your own logs
+
+```bash
+curl -X POST http://<siem-host>:8739/log \
+  -H "X-API-Key: $DEFENDR_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"source": "nginx", "message": "GET /../../etc/passwd 404"}'
 ```
 
 ### Optional: AI-Powered Analysis
@@ -33,7 +49,7 @@ ollama pull llama3.2:3b
 
 ```
 [Red Team Mac]                    [Blue Team Mac]
-  red_team.py ──attacks──>          defendr_siem.py
+  defendr redteam ──attacks──>      defendr siem
   - Port scanning                   - Log collection
   - HTTP enumeration                - Rule-based detection
   - API fuzzing                     - AI threat analysis
@@ -85,7 +101,7 @@ ollama pull llama3.2:3b
 | `GET` | `/api/stats` | Event statistics |
 | `GET` | `/api/insights` | AI analysis insights |
 | `GET` | `/api/stream` | SSE live event stream |
-| `POST` | `/log` | Ingest external logs |
+| `POST` | `/log` | Ingest external logs (requires API key) |
 
 ## Configuration
 
@@ -95,6 +111,8 @@ ollama pull llama3.2:3b
 | `DEFENDR_LLM_URL` | `localhost:11434` | Ollama API URL |
 | `DEFENDR_LLM_MODEL` | `llama3.2:3b` | LLM model for analysis |
 | `DEFENDR_COLLECT_INTERVAL` | `5` | Log collection interval (seconds) |
+| `DEFENDR_API_KEY` | auto-generated | Key required on `POST /log`; also read by `defendr redteam` |
+| `DEFENDR_HOME` | `~/.defendr` | Where the generated API key is stored |
 
 ## Use Cases
 
