@@ -45,6 +45,17 @@ ollama pull llama3.2:3b
 # DefendR will automatically use Ollama for threat analysis
 ```
 
+On an air-gapped network, pull the model on a connected machine and carry `~/.ollama/models` across, or point `DEFENDR_LLM_URL` at any local server that speaks the Ollama API.
+
+## Runs air-gapped
+
+defendr is built for networks with no internet path:
+
+- **No outbound calls.** The SIEM only talks to the model endpoint you configure. The red team only talks to the target you give it.
+- **The dashboard loads nothing external.** No CDNs or web fonts, and a `Content-Security-Policy` header stops the browser loading anything defendr doesn't serve.
+- **The model must be local.** With `DEFENDR_OFFLINE=1` (the default), defendr refuses a model endpoint that isn't on loopback or a private network, and runs rules-only instead. `/health` reports `"offline": true`.
+- **Tested.** `tests/test_airgap.py` fails if an outbound URL is added to the code or an external asset to the dashboard.
+
 ## Architecture
 
 ```
@@ -113,6 +124,7 @@ ollama pull llama3.2:3b
 | `DEFENDR_COLLECT_INTERVAL` | `5` | Log collection interval (seconds) |
 | `DEFENDR_API_KEY` | auto-generated | Key required on `POST /log`; also read by `defendr redteam` |
 | `DEFENDR_HOME` | `~/.defendr` | Where the generated API key is stored |
+| `DEFENDR_OFFLINE` | `1` | Refuse a model endpoint outside loopback/private networks; `0` allows a public one |
 
 ## Use Cases
 

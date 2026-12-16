@@ -9,8 +9,12 @@ Usage:
     defendr siem
     # Dashboard at http://localhost:8739
 
-Optional: Run Ollama with any model for AI-powered threat analysis.
-    brew install ollama && ollama pull llama3.2:3b
+Optional: AI analysis from a local model server (Ollama API) at DEFENDR_LLM_URL.
+
+Air-gapped by default: defendr makes no outbound calls of its own, and the
+dashboard loads nothing from the internet. DEFENDR_OFFLINE=1 (the default)
+also refuses an LLM endpoint that is not on loopback or a private network.
+Set DEFENDR_OFFLINE=0 to allow a public endpoint.
 """
 import asyncio
 import json
@@ -18,17 +22,19 @@ import subprocess
 import re
 import os
 import secrets
+import ipaddress
 import logging
+import socket
 from pathlib import Path
 from datetime import datetime
 from collections import deque
 from dataclasses import dataclass, asdict
 from typing import Optional, List
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
-from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
 
 # --- Config ---
@@ -36,6 +42,7 @@ PORT = int(os.environ.get("DEFENDR_PORT", 8739))
 LLM_URL = os.environ.get("DEFENDR_LLM_URL", "http://localhost:11434/api/generate")
 LLM_MODEL = os.environ.get("DEFENDR_LLM_MODEL", "llama3.2:3b")
 COLLECT_INTERVAL = int(os.environ.get("DEFENDR_COLLECT_INTERVAL", 5))
+OFFLINE = os.environ.get("DEFENDR_OFFLINE", "1") != "0"
 API_KEY_HEADER = "X-API-Key"
 
 _api_key: Optional[str] = None
@@ -78,7 +85,6 @@ logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(message)s")
 logger = logging.getLogger("defendr")
 
 app = FastAPI(title="DefendR SIEM")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 # --- Storage ---
 MAX_EVENTS = 500
@@ -157,7 +163,40 @@ def generate_event_id():
 
 # --- AI Analysis ---
 
+def is_local_endpoint(url: str) -> bool:
+    """True if every address the URL's host resolves to is loopback, private
+    (RFC 1918 / ULA) or link-local. Unresolvable or public hosts are not local."""
+    host = urlparse(url).hostname
+    if not host:
+        return False
+    try:
+        addrs = {i[4][0] for i in socket.getaddrinfo(host, None)}
+    except (socket.gaierror, UnicodeError):
+        return False
+    for a in addrs:
+        ip = ipaddress.ip_address(a.split("%")[0])
+        if not (ip.is_loopback or ip.is_private or ip.is_link_local):
+            return False
+    return bool(addrs)
+
+
+_llm_allowed: Optional[bool] = None
+
+
+def llm_allowed() -> bool:
+    """Checked once: in offline mode the model endpoint must be local."""
+    global _llm_allowed
+    if _llm_allowed is None:
+        _llm_allowed = (not OFFLINE) or is_local_endpoint(LLM_URL)
+        if not _llm_allowed:
+            logger.warning(f"AI analysis disabled: DEFENDR_LLM_URL {LLM_URL} is not on a local "
+                           "network and DEFENDR_OFFLINE is on (set DEFENDR_OFFLINE=0 to allow it)")
+    return _llm_allowed
+
+
 async def analyze_with_ai(event_text: str) -> Optional[str]:
+    if not llm_allowed():
+        return None
     try:
         prompt = f"""Analyze this security log entry as a SIEM analyst.
 Determine if it's malicious, suspicious, or benign. Be concise (1-2 sentences).
@@ -318,7 +357,7 @@ def health():
     return {
         "status": "operational", "service": "DefendR SIEM",
         "events": stats["total_events"], "threats": stats["threats_detected"],
-        "ai_analyzed": stats["ai_analyzed"],
+        "ai_analyzed": stats["ai_analyzed"], "offline": OFFLINE,
         "timestamp": datetime.now().isoformat()
     }
 
@@ -354,16 +393,24 @@ async def event_stream():
 
 # --- Dashboard ---
 
+# The browser may load nothing that is not served by defendr itself.
+DASHBOARD_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                 "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                 "connect-src 'self'; frame-ancestors 'none'")
+
+
 @app.get("/", response_class=HTMLResponse)
 def dashboard():
-    return """<!DOCTYPE html>
+    return HTMLResponse(DASHBOARD_HTML, headers={"Content-Security-Policy": DASHBOARD_CSP})
+
+
+DASHBOARD_HTML = """<!DOCTYPE html>
 <html>
 <head>
     <title>DefendR SIEM</title>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { font-family: 'Inter', -apple-system, sans-serif; background: #0a0a0f; color: #e0e0e0; min-height: 100vh; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; background: #0a0a0f; color: #e0e0e0; min-height: 100vh; }
         .navbar { background: #111118; border-bottom: 1px solid #1e1e2e; padding: 0 32px; height: 64px; display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 100; }
         .nav-brand { display: flex; align-items: center; gap: 12px; }
         .nav-logo { width: 36px; height: 36px; background: linear-gradient(135deg, #3b82f6, #1d4ed8); border-radius: 8px; display: flex; align-items: center; justify-content: center; }
